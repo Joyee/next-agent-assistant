@@ -54,40 +54,65 @@ export default function ChatInterface() {
         const userMessage = message.trim();
         const sid = sessionId || getOrCreateSessionId();
 
-        // 立即添加用户消息到历史记录（乐观更新）
-        const tempUserMessage: Message = {
+        // 立即添加用户消息到历史记录
+        const userMsgId = `user_${Date.now()}`;
+        const aiMsgId = `ai_${Date.now()}`;
+        
+        setHistory(prev => [...prev, {
             role: 'user',
             content: userMessage,
-            id: `temp_${Date.now()}`,
-        };
-        setHistory(prev => [...prev, tempUserMessage]);
+            id: userMsgId,
+        }]);
         setMessage('')
         setLoading(true)
         setError('')
 
         try {
-            const response = await axios.post('/api/chat', {
-                message: userMessage,
-                sessionId: sid
-            })
-            
-            // 添加 AI 回复到历史记录
-            const aiMessage: Message = {
-                role: 'assistant',
-                content: response.data.message || '',
-                id: `ai_${Date.now()}`,
-            };
-            
-            // 移除临时消息，添加真实消息
-            setHistory(prev => {
-                const filtered = prev.filter(msg => msg.id !== tempUserMessage.id);
-                return [...filtered, { ...tempUserMessage, id: `user_${Date.now()}` }, aiMessage];
+            // 使用 fetch 获取流式响应
+            const response = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: userMessage, sessionId: sid }),
             });
-        } catch (err: any) {
-            setError(err.response?.data?.error || '发送失败，请稍后重试')
-            console.error('Chat error:', err)
-            // 移除临时消息
-            setHistory(prev => prev.filter(msg => msg.id !== tempUserMessage.id));
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(errorData.error || '请求失败');
+            }
+
+            if (!response.body) {
+                throw new Error('响应体为空');
+            }
+
+            // 先添加空的 AI 消息
+            setHistory(prev => [...prev, {
+                role: 'assistant',
+                content: '',
+                id: aiMsgId,
+            }]);
+
+            // 读取流式响应
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                // 解码收到的文本片段
+                const chunk = decoder.decode(value, { stream: true });
+                
+                // 实时更新 AI 消息内容
+                setHistory(prev => prev.map(msg => 
+                    msg.id === aiMsgId 
+                        ? { ...msg, content: msg.content + chunk }
+                        : msg
+                ));
+            }
+        } catch (err: unknown) {
+            const errorMessage = err instanceof Error ? err.message : '发送失败，请稍后重试';
+            setError(errorMessage);
+            console.error('Chat error:', err);
         } finally {
             setLoading(false)
         }
